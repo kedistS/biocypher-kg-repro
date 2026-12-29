@@ -1,6 +1,6 @@
 # BioCypher KG reproducibility checks
 
-Use BioCypher for preflight and graph generation. Use this small Python CLI to verify a download manifest, keep a separate input copy if needed, and compare two completed Neo4j CSV exports. It uses the Python 3.10 standard library and can run from a separate checkout. It never starts a build, refreshes a cache, loads a graph, or sends data anywhere.
+Use BioCypher for preflight and graph generation. Use this small Python CLI to verify a download manifest, keep a separate input copy if needed, and compare two completed Neo4j CSV exports. The original verification commands use only the Python 3.10 standard library. The separate [cache workflow](CACHE.md) uses the KG virtual environment to prepare and freeze mappings and ontologies. Only its explicit `fetch` and `build` actions request downloads and start a measured build, respectively.
 
 ## First run on the build host
 
@@ -57,7 +57,7 @@ Check compares the entire directory with the saved inventory. Extra, missing or 
 
 1. Use the same Git commit, environment, resolved configurations, adapter selection, dbSNP variant and worker count. Record them with the two output paths. Run the upstream path check again against the snapshot. Resolve missing derived files and paths outside the snapshot before building.
 2. The download manifest can include helper files and omit runtime inputs. Preserve auxiliary mappings for all species used by orthology, the dbSNP database and metadata, transformed files, and the ontology cache. Check that each required dataset exists. The inventory command below can record the full contents of an already prepared cache directory. Repeat it for each independent input directory. It rejects symlinks.
-3. Use separate copies of the same caches and a fresh output directory per run. Prevent refreshes and external lookups through the build environment. The verifier cannot enforce offline execution. Recheck the input copy and cache inventories before and after each build. Investigate any drift or missing adapters before accepting the result.
+3. Use separate copies of the same caches and a fresh output directory per run. Prevent refreshes and external lookups through the build environment. For the human build, the optional [cache workflow](CACHE.md) isolates the network and binds the frozen data read-only during each build. Recheck the input copy and cache inventories before and after each build. Investigate any drift or missing adapters before accepting the result.
 
 ```bash
 python3 -m kg_repro inventory --input /path/to/prepared/cache
