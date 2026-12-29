@@ -18,6 +18,10 @@ OWL = "ontology_dataset_cache"
 AUX = "aux_files"
 CFG = "config/hsa/hsa_adapters_config.yaml"
 CATLAS = "hsa/catlas/catlas_ccre_label_map.pkl"
+GO_FILES = {
+    "hsa/go_subontology/go_subontology_mapping.pkl",
+    "hsa/go_subontology/go_subontology_version.json",
+}
 MAPPINGS = (
     "hsa/ensembl_uniprot/ensembl_uniprot",
     "hsa/entrez_ensembl/entrez_ensembl",
@@ -89,17 +93,22 @@ def validate_pair(cache, name):
     return record
 
 
+def small_files(kg, folder):
+    for rel in tree(kg / folder):
+        p = Path(rel)
+        if p.name.endswith((".tmp", ".lock", ".pyc")) or "__pycache__" in p.parts:
+            continue
+        if folder == AUX and (
+            "dbsnp" in rel.lower() or p.suffix in {".db", ".sqlite", ".sqlite3"}
+        ):
+            continue
+        yield rel
+
+
 def copy_small(kg, base):
     base.mkdir(mode=0o700, parents=True)
     for folder in ("config", AUX):
-        for rel in tree(kg / folder):
-            p = Path(rel)
-            if p.name.endswith((".tmp", ".lock", ".pyc")) or "__pycache__" in p.parts:
-                continue
-            if folder == AUX and (
-                "dbsnp" in rel.lower() or p.suffix in {".db", ".sqlite", ".sqlite3"}
-            ):
-                continue
+        for p in small_files(kg, folder):
             read_stable(kg / folder / p, base / folder / p)
     (base / OWL).mkdir()
     for file in ("pyproject.toml", "uv.lock"):
@@ -118,6 +127,14 @@ def import_cached(base, source, names):
             validate_pair(source, name)
             for p in (a, b):
                 read_stable(p, base / OWL / p.name)
+
+
+def missing_mappings(base, required):
+    return [
+        rel
+        for rel in sorted(required)
+        if not (base / AUX / rel).is_file() or not (base / AUX / rel).stat().st_size
+    ]
 
 
 def status(base):
@@ -141,11 +158,7 @@ def status(base):
         "cached": complete,
         "missing_ontologies": missing,
         "incomplete_pairs": partial,
-        "missing_mappings": [
-            rel
-            for rel in sorted(required)
-            if not (base / AUX / rel).is_file() or not (base / AUX / rel).stat().st_size
-        ],
+        "missing_mappings": missing_mappings(base, required),
     }
 
 
@@ -191,13 +204,20 @@ def offline_prefix(job, base):
     return flags
 
 
-def new_job(parent, base):
+def new_job(parent, base, *, derive_go=False):
     parent.mkdir(parents=True, exist_ok=True)
     job = Path(tempfile.mkdtemp(prefix="job-", dir=parent))
     (job / "tmp").mkdir()
     (job / OWL).mkdir()
     for folder in (AUX, "config"):
-        shutil.copytree(base / folder, job / folder)
+        # The offline probe must generate a fresh GO mapping, never fall back
+        # to read-only files from a different ontology release.
+        ignore = (
+            shutil.ignore_patterns(*(Path(p).name for p in GO_FILES))
+            if folder == AUX and derive_go
+            else None
+        )
+        shutil.copytree(base / folder, job / folder, ignore=ignore)
         # Make only private working directories writable for lock files and temporary schemas.
         for path in [job / folder, *(job / folder).rglob("*")]:
             if path.is_dir():
@@ -228,6 +248,82 @@ def save(path, data):
     with path.open("x") as f:
         json.dump(data, f, indent=2, sort_keys=True)
         f.write("\n")
+
+
+def check_auxiliary(root):
+    manifest = root / "auxiliary.json"
+    data = json.loads(manifest.read_text())
+    actual = inventory(root / "inputs" / AUX)
+    expected = data["sha256"]
+    changed = sorted(
+        rel
+        for rel in (actual.keys() | expected.keys()) - set(data["deferred"])
+        if actual.get(rel) != expected.get(rel)
+    )
+    if changed:
+        raise ValueError(f"Frozen auxiliary files changed: {changed}")
+    return data
+
+
+def freeze_auxiliary(root, kg, inputs):
+    """Pin independent mappings without loading or downloading any ontology."""
+    base = root / "inputs"
+    aux = base / AUX
+    manifest = root / "auxiliary.json"
+    if not manifest.exists():
+        ontologies, _, required = requirements(config(base))
+        deferred = GO_FILES.copy() if "go" in ontologies else set()
+        if CATLAS in required and not (aux / CATLAS).exists():
+            deferred.add(CATLAS)
+        missing = missing_mappings(base, required - deferred)
+        if missing:
+            raise ValueError(f"Missing or empty mapping files: {missing}")
+        for prefix in MAPPINGS:
+            metadata = json.loads((aux / (prefix + "_version.json")).read_text())
+            if (
+                not isinstance(metadata, dict)
+                or metadata.get("processor") != Path(prefix).name
+                or not isinstance(metadata.get("entries"), int)
+                or metadata["entries"] <= 0
+            ):
+                raise ValueError(f"Invalid or empty mapping metadata: {prefix}")
+        digests = {k: v for k, v in inventory(aux).items() if k not in deferred}
+        source = {
+            p: read_stable(kg / AUX / p)
+            for p in small_files(kg, AUX)
+            if p not in deferred
+        }
+        if not digests or digests != source:
+            raise ValueError(
+                "Mapping source differs from staged copy. Use a new --name."
+            )
+        # Only the two derived maps need writable parent directories until
+        # the final offline freeze. All existing files are read-only.
+        parents = {(aux / rel).parent for rel in deferred}
+        for folder in parents:
+            folder.mkdir(parents=True, exist_ok=True)
+        for path in [*aux.rglob("*"), aux]:
+            if path.is_dir():
+                path.chmod(0o700 if path in parents else 0o500)
+            else:
+                if path.stat().st_nlink != 1:
+                    raise ValueError(f"Refuse a shared hard link in the cache: {path}")
+                path.chmod(0o400)
+        save(manifest, {"sha256": digests, "deferred": sorted(deferred)})
+        manifest.chmod(0o400)
+    data = check_auxiliary(root)
+    result = {
+        "directory": str(aux),
+        "manifest": str(manifest),
+        "frozen_files": len(data["sha256"]),
+        "deferred": data["deferred"],
+        "ok": True,
+    }
+    if CATLAS in data["deferred"]:
+        result["catlas_master_available"] = (
+            inputs / "catlasv1/cCRE_hg38.tsv.gz"
+        ).is_file()
+    return result
 
 
 def execute(command, job, log):
@@ -311,7 +407,8 @@ def freeze(root, kg, inputs):
         )
     if set(summary["missing_mappings"]) - {CATLAS}:
         raise ValueError(f"Missing required mappings: {summary['missing_mappings']}")
-    job = new_job(root / "probes", base)
+    adapters, _, _ = requirements(config(base))
+    job = new_job(root / "probes", base, derive_go="go" in adapters)
     prefix = offline_prefix(job, base) + ["--"]
     if CATLAS in summary["missing_mappings"]:
         master = inputs / "catlasv1/cCRE_hg38.tsv.gz"
@@ -332,7 +429,6 @@ def freeze(root, kg, inputs):
             job / "catlas.log",
         )
         read_stable(job / AUX / CATLAS, base / AUX / CATLAS)
-    adapters, _, _ = requirements(config(base))
     for name, adapter in adapters.items():
         print(f"Testing {name} offline", flush=True)
         log = job / (name + ".log")
@@ -348,6 +444,8 @@ def freeze(root, kg, inputs):
             temp.replace(dest)
     if status(base)["missing_mappings"]:
         raise ValueError("Incomplete mappings after preparation.")
+    if (root / "auxiliary.json").exists():
+        check_auxiliary(root)
     contents = inventory(base)
     for path in base.rglob("*"):
         if path.is_file() and path.stat().st_nlink != 1:
@@ -469,7 +567,8 @@ def main(argv=None):
         prog="python -m kg_repro.cache", description=__doc__
     )
     parser.add_argument(
-        "action", choices=("prepare", "status", "fetch", "freeze", "build")
+        "action",
+        choices=("freeze-aux", "prepare", "status", "fetch", "freeze", "build"),
     )
     parser.add_argument("--name", default="hsa-01")
     parser.add_argument(
@@ -508,7 +607,7 @@ def main(argv=None):
         base = root / "inputs"
         print(f"Workspace: {root}", flush=True)
         info = {"kg": str(kg), "commit": revision(kg), "shared_input": str(inputs)}
-        if args.action == "prepare" and not root.exists():
+        if args.action in ("freeze-aux", "prepare") and not root.exists():
             root.mkdir(mode=0o700, parents=True)
             copy_small(kg, base)
             save(root / "origin.json", info)
@@ -520,8 +619,13 @@ def main(argv=None):
                 "Checkout, revision or shared input changed. Use a new --name."
             )
         sealed = (root / "frozen.json").exists()
-        if args.action in ("prepare", "fetch", "freeze") and sealed:
+        if args.action in ("freeze-aux", "prepare", "fetch", "freeze") and sealed:
             raise ValueError("Already frozen. Use status or choose a new --name.")
+        if args.action == "freeze-aux":
+            print(json.dumps(freeze_auxiliary(root, kg, inputs), indent=2))
+            return 0
+        if (root / "auxiliary.json").exists():
+            check_auxiliary(root)
         if args.action == "prepare":
             source = args.ontology_dir or kg / OWL
             if args.ontology_dir and not source.is_dir():

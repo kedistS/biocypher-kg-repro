@@ -32,8 +32,10 @@ class CacheTests(unittest.TestCase):
         for name in cache.MAPPINGS:
             p = self.kg / cache.AUX / name
             p.parent.mkdir(parents=True, exist_ok=True)
-            for suffix in ("_mapping.pkl", "_version.json"):
-                p.with_name(p.name + suffix).write_bytes(b"sample")
+            p.with_name(p.name + "_mapping.pkl").write_bytes(b"sample")
+            p.with_name(p.name + "_version.json").write_text(
+                json.dumps({"processor": p.name, "entries": 3})
+            )
         for name in (
             "hsa/sample_dbsnp/dbsnp_mapping.db",
             "hsa/dbsnp/rsids_map/common/dbsnp_mapping.db",
@@ -90,6 +92,109 @@ class CacheTests(unittest.TestCase):
         self.stage()
         self.assertEqual(
             (self.base / cache.OWL / "bto.owl").read_bytes(), b"fake-ontology"
+        )
+
+    def test_standalone_freeze_does_not_start_adapters_or_access_ontologies(self):
+        (self.kg / ".venv/bin").mkdir(parents=True)
+        (self.kg / ".venv/bin/python").touch()
+        (self.kg / cache.CFG).parent.mkdir(parents=True)
+        (self.kg / cache.CFG).touch()
+        env = {"KG": str(self.kg), "INPUT": str(self.shared), "WORK": str(self.root)}
+        with (
+            patch.dict(os.environ, env),
+            patch.object(cache, "revision", return_value="1234"),
+            patch.object(cache, "import_cached") as imports,
+            patch.object(cache, "execute") as execute,
+            patch.object(cache, "isolation") as isolate,
+        ):
+            self.assertEqual(cache.main(["freeze-aux"]), 0)
+            root = self.root / "caches/hsa-01"
+            doc = cache.check_auxiliary(root)
+            self.assertEqual(len(doc["sha256"]), 2 * len(cache.MAPPINGS))
+            self.assertFalse(any("dbsnp" in rel for rel in doc["sha256"]))
+            checks = root / "auxiliary.json"
+            original = checks.read_bytes()
+            rel = "hsa/hgnc/hgnc_mapping.pkl"
+            src = self.kg / cache.AUX / rel
+            dest = root / "inputs" / cache.AUX / rel
+            self.assertFalse(dest.samefile(src))
+            self.assertFalse(dest.stat().st_mode & stat.S_IWUSR)
+            self.assertFalse(checks.stat().st_mode & stat.S_IWUSR)
+            src.write_bytes(b"new upstream version")
+            self.assertEqual(cache.main(["freeze-aux"]), 0)
+            self.assertEqual(checks.read_bytes(), original)
+            self.assertEqual(dest.read_bytes(), b"sample")
+            self.assertFalse((root / "frozen.json").exists())
+            imports.assert_not_called()
+            execute.assert_not_called()
+            isolate.assert_not_called()
+            dest.chmod(0o600)
+            dest.write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "hgnc_mapping.pkl"):
+                cache.check_auxiliary(root)
+
+    def test_missing_required_file_or_broken_metadata_blocks_manifest(self):
+        path = self.base / cache.AUX / "hsa/hgnc/hgnc_version.json"
+        path.chmod(0o600)
+        path.write_text('{"processor":"hgnc","entries":0}')
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            cache.freeze_auxiliary(self.root, self.kg, self.shared)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "hgnc_version.json"):
+            cache.freeze_auxiliary(self.root, self.kg, self.shared)
+        self.assertFalse((self.root / "auxiliary.json").exists())
+
+    def test_changed_mapping_during_capture_stops_freeze(self):
+        (self.kg / cache.AUX / "hsa/hgnc/hgnc_mapping.pkl").write_bytes(b"new")
+        with self.assertRaisesRegex(ValueError, "differs from staged"):
+            cache.freeze_auxiliary(self.root, self.kg, self.shared)
+        self.assertFalse((self.root / "auxiliary.json").exists())
+
+    def test_derived_files_use_offline_freeze(self):
+        self.adapter["args"].update(
+            ontology="go", ccre_label_pkl="./aux_files/" + cache.CATLAS
+        )
+        for rel in cache.GO_FILES:
+            p = self.base / cache.AUX / rel
+            p.parent.mkdir(exist_ok=True, parents=True)
+            p.write_bytes(b"old")
+        master = self.shared / "catlasv1/cCRE_hg38.tsv.gz"
+        master.parent.mkdir()
+        master.touch()
+        summary = cache.freeze_auxiliary(self.root, self.kg, self.shared)
+        self.assertEqual(set(summary["deferred"]), cache.GO_FILES | {cache.CATLAS})
+        self.assertTrue(summary["catlas_master_available"])
+        for source, target in zip(
+            (self.owl, self.meta), cache.pair(self.base / cache.OWL, "go")
+        ):
+            target.write_bytes(source.read_bytes())
+
+        def fake(command, cwd, log):
+            if "--derive-go" in command:
+                for rel in cache.GO_FILES:
+                    path = cwd / cache.AUX / rel
+                    self.assertFalse(path.exists())
+                    path.write_bytes(b"from local go")
+                log.write_text(
+                    "Using cached ontology from ./ontology_dataset_cache/go.owl\n"
+                )
+            else:
+                self.assertEqual(command[-2], str(master))
+                Path(command[-1]).write_bytes(b"derived catlas")
+
+        with (
+            patch.object(cache, "isolation", return_value=["bwrap", "--unshare-net"]),
+            patch.object(cache, "execute", side_effect=fake),
+        ):
+            cache.freeze(self.root, self.kg, self.shared)
+        cache.check_auxiliary(self.root)
+        cache.check_frozen(self.root)
+        for rel in cache.GO_FILES:
+            self.assertEqual(
+                (self.base / cache.AUX / rel).read_bytes(), b"from local go"
+            )
+        self.assertEqual(
+            (self.base / cache.AUX / cache.CATLAS).read_bytes(), b"derived catlas"
         )
 
     def test_deduplicates_and_detects_bad_pairs(self):
