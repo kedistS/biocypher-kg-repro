@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from collections import Counter
+from contextlib import nullcontext
 from heapq import merge
 from itertools import islice
 from operator import itemgetter
@@ -26,8 +27,13 @@ def encode(values):
     return json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def records(path, kind, canonical):
-    with path.open(encoding="utf-8-sig", newline="") as stream:
+def records(path, kind, canonical, *, source=None):
+    # A validator can supply a stream that hashes the bytes as the CSV is parsed.
+    with (
+        path.open(encoding="utf-8-sig", newline="")
+        if source is None
+        else nullcontext(source)
+    ) as stream:
         rd = csv.reader(stream, delimiter="|", strict=True)
         try:
             columns = next(rd, [])
@@ -113,7 +119,7 @@ def files(root):
     return result
 
 
-def inspect(root, totals, expected, issues):
+def inspect(root, totals, expected, issues, *, count_source="CSV rows"):
     meta = json.loads((root / "graph_info.json").read_text())
     if not isinstance(meta, dict):
         raise ValueError(f"{root}: invalid graph_info.json")
@@ -139,7 +145,7 @@ def inspect(root, totals, expected, issues):
                 emitted += n
         if not count or count != reported or count != emitted:
             issues.append(
-                f"{root}: {kind} CSV rows={count}, graph_info={reported}, adapters={emitted}"
+                f"{root}: {kind} {count_source}={count}, graph_info={reported}, adapters={emitted}"
             )
     provenance = {}
     for entry in meta.get("datasets", []):

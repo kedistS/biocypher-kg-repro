@@ -71,7 +71,22 @@ These commands start real full-size builds. Check free storage, memory, and the 
 
 Each label must be new. Both runs use the full human graph, common dbSNP cache at `$INPUT/dbsnp/rsids_map/common`, one worker and Neo4j CSV output without checkpoints. No graph is loaded into a database. Each run has its own configuration, mappings and processor lock files. The ontology directory and mapping files are mounted read-only. The existing adapter code can try a remote version check, but the network namespace prevents a remote refresh. Cache omissions, unexpected ontology downloads and changed mappings invalidate the run.
 
-Look in `$WORK/caches/hsa-01/runs` for each run's command and log. Only use a run with a successful `cache-check.json`. Check for skipped records and other application warnings. When both are ready, compare the exports.
+## 6. Validate each export
+
+After each run, use its label and the same original shared input inventory. Run this from the helper checkout. The KG environment supplies PyYAML. Replace the inventory path below with the one printed by the initial `kg_repro inventory` command.
+
+```bash
+export BASELINE="$WORK/reports/<initial-inventory-report>/inventory.json"
+"$KG/.venv/bin/python" -m kg_repro.validate --label A --baseline "$BASELINE"
+```
+
+The validator finds the matching run by its recorded output directory, checks the offline command, cache receipt and log, and rechecks the frozen and working copies. It checks adapter names, completion flags and output types against the frozen HSA configuration. Each node and edge CSV is parsed once with the Neo4j writer's delimiter and quoting rules while the validator records SHA-256. This can take time on a full graph. Files stay in place.
+
+The command compares the saved CSV row counts with the pipeline log, `graph_info.json` and adapter counts, including totals grouped by output directory and row type. This can detect missing rows when adapters share output paths. An error in a particular CSV leaves its row count unavailable. The optional `--baseline` also rechecks all shared inputs. Without it, `input_files_matched` is null.
+
+Reports go under `$WORK/reports/validate-<label>-*/`. Review `summary.json` first. Use `directories.json` to see each folder's contributing adapters and count differences, `files.json` for per-file counts and hashes, and `log-review.json` for error, fallback and skipped-record line numbers. Input checks have their own `input-check/` directory. Exit codes are 0 for matching integrity checks, 1 for discrepancies and 2 for a stopped validation. Inspect any errors, fallback activity and zero outputs even when the counts match. These checks do not verify every edge endpoint against the node set, establish biological correctness or prove reproducibility.
+
+Once both runs have been validated, compare the two exports.
 
 ```bash
 OUT="$WORK/caches/hsa-01/builds"
