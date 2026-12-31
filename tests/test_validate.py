@@ -13,7 +13,7 @@ from unittest.mock import patch
 from kg_repro import cache, validate
 
 
-class ValidationTests(unittest.TestCase):
+class ExportFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -112,6 +112,8 @@ class ValidationTests(unittest.TestCase):
         (self.report,) = set(reports.glob("*")) - before
         return json.loads((self.report / "summary.json").read_text())
 
+
+class ValidationTests(ExportFixture):
     def test_complete_build_with_fallback(self):
         before = cache.inventory(self.root)
         summary = self.invoke()

@@ -92,3 +92,17 @@ Once both runs have been validated, compare the two exports.
 OUT="$WORK/caches/hsa-01/builds"
 python3 -m kg_repro compare "$OUT/A" "$OUT/B" --expected-adapters 146
 ```
+
+## Preserve evidence of an export discrepancy
+
+Keep the original export in place and use a different build label for every experiment. To preserve the original human Build A with the observed shortfall of 179,135 edges, run this command from the helper checkout with `WORK` set.
+
+```bash
+python3 -m kg_repro.preserve --label A --missing-edges 179135
+```
+
+The command selects the validation report matching the job, export, graph metadata checksum and requested edge shortfall. If several match, use `--report` with the intended validation directory. It checks the file list and sizes against the report and reuses the original SHA-256 values for the whole export. It copies and rechecks the CSV files in the affected output groups, along with their Cypher files when present. It also saves the validation reports, job logs, command, graph metadata, frozen configuration, dependency files and manifests. The shared dataset and unaffected graph CSVs stay in place.
+
+The read-only evidence directory is `$WORK/evidence/hsa-01/A`. Its `evidence.json` records the original failure and the affected adapter counts. The command checks every copied file before publishing the directory and refuses to replace it. A true `evidence_verified` and a false `validation_passed` mean the failed result was preserved. Keep the printed `manifest_sha256` with the run record. The bundle contains local logs and data and should stay on the build host.
+
+For a later integrity check, run `sha256sum --check --quiet SHA256SUMS` from the evidence directory. The separate `export.sha256` manifest is relative to the original build directory. Checking that manifest reads the full graph. The evidence directory alone cannot restore the entire graph.
