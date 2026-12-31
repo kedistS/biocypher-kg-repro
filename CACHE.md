@@ -61,6 +61,8 @@ Freeze loads each ontology once through its real adapter in a network-isolated p
 
 ## 5. Later, run two separate builds
 
+Use these commands only for an unchanged configuration. If Build A lost UniProt edges, follow [the corrected full run](#run-the-corrected-full-human-build) after the replay. A new label alone keeps the original output paths.
+
 These commands start real full-size builds. Check free storage, memory, and the shared dataset inventory before starting. Arrange for other jobs to leave the input files unchanged. If another process can change them, recheck a fresh inventory before, between and after the runs as described in the [verification guide](README.md). The build's read-only view protects against writes by the build itself. It cannot prevent other users modifying the originals.
 
 ```bash
@@ -120,3 +122,23 @@ This checks the evidence bundle, original checkout revision, frozen files and Un
 Three existing file paths stay unchanged. The four previously overwritten adapters get separate output folders for BGEE gene, Ensembl protein, catalytic activity and cofactor. The test compares the three surviving files to Build A row by row with order ignored, checks the recorded counts for all seven adapters, and checks each generated Cypher file's CSV reference. The four lost outputs can only be compared by count because Build A did not preserve those rows.
 
 The expected result for this baseline is 74,052 retained edges plus 179,135 recovered edges, or 253,187 edges in seven CSVs. The job contains the patch, command, log and new export. A successful check also saves `files.json` and `summary.json`. This test covers the identified HSA collisions. It leaves the production checkout and Build A untouched and does not establish full-build reproducibility.
+
+## Run the corrected full human build
+
+Run this in the helper repository on the build host with `KG` and `WORK` set as for Build A. Use the job ID from the successful UniProt replay. Omit `--build B` to stage only.
+
+```bash
+"$KG/.venv/bin/python" -m kg_repro.candidate --replay job-44guvcgv --build B
+```
+
+The launcher verifies Build A's evidence, checkout revision, frozen files and replay record. It copies the frozen dependencies to `$WORK/caches/hsa-02`, applies the tested patch there and checks the resulting configuration against the replay. Only the human adapter configuration may differ. The launcher records the replay in `candidate.json` and refuses to replace a build. The original inputs and export stay in place.
+
+Before starting a build it checks the shared file list and sizes against A's verified inventory. It hashes UniProt and files with modification or status changes since A started. If the original command timestamp is unavailable, it hashes every file. Keep the shared inputs, KG checkout and virtual environment unchanged during the run. Use a separate checkout for PR work.
+
+All 146 adapters run offline with the same settings as A. The launcher prints the log path and writes the export to `$WORK/caches/hsa-02/builds/B`. After the build finishes, validate the export and rehash all shared inputs against the original inventory from section 6.
+
+```bash
+"$KG/.venv/bin/python" -m kg_repro.validate --name hsa-02 --label B --baseline "$BASELINE"
+```
+
+Build B is the first full run of the corrected configuration. Use A and the seven-adapter replay to assess the fix. To test full reproducibility, run the same candidate again with a new label such as `C`, validate it and compare B with C under `hsa-02/builds`.
