@@ -106,3 +106,17 @@ The command selects the validation report matching the job, export, graph metada
 The read-only evidence directory is `$WORK/evidence/hsa-01/A`. Its `evidence.json` records the original failure and the affected adapter counts. The command checks every copied file before publishing the directory and refuses to replace it. A true `evidence_verified` and a false `validation_passed` mean the failed result was preserved. Keep the printed `manifest_sha256` with the run record. The bundle contains local logs and data and should stay on the build host.
 
 For a later integrity check, run `sha256sum --check --quiet SHA256SUMS` from the evidence directory. The separate `export.sha256` manifest is relative to the original build directory. Checking that manifest reads the full graph. The evidence directory alone cannot restore the entire graph.
+
+## Test the UniProt fix against the preserved human Build A
+
+Run from the helper checkout with `KG` and `WORK` set to the same directories used for Build A.
+
+```bash
+"$KG/.venv/bin/python" -m kg_repro.replay_uniprot
+```
+
+This checks the evidence bundle, original checkout revision, frozen files and UniProt input checksum. It applies [the four-directory configuration patch](patches/hsa-uniprot-xrefs.patch) to a private copy of the full human configuration under `$WORK/replays/hsa-01/uniprot/job-*`. It runs seven selected adapters through the original entry point with one worker and networking disabled. Each run uses a new output directory. No database is loaded.
+
+Three existing file paths stay unchanged. The four previously overwritten adapters get separate output folders for BGEE gene, Ensembl protein, catalytic activity and cofactor. The test compares the three surviving files to Build A row by row with order ignored, checks the recorded counts for all seven adapters, and checks each generated Cypher file's CSV reference. The four lost outputs can only be compared by count because Build A did not preserve those rows.
+
+The expected result for this baseline is 74,052 retained edges plus 179,135 recovered edges, or 253,187 edges in seven CSVs. The job contains the patch, command, log and new export. A successful check also saves `files.json` and `summary.json`. This test covers the identified HSA collisions. It leaves the production checkout and Build A untouched and does not establish full-build reproducibility.
