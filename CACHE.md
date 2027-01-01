@@ -142,3 +142,17 @@ All 146 adapters run offline with the same settings as A. The launcher prints th
 ```
 
 Build B is the first full run of the corrected configuration. Use A and the seven-adapter replay to assess the fix. To test full reproducibility, run the same candidate again with a new label such as `C`, validate it and compare B with C under `hsa-02/builds`.
+
+## Check exactly what changed in B
+
+After validating B against the same input inventory, run this command with `WORK` set.
+
+```bash
+python3 -m kg_repro.reconcile
+```
+
+The command compares the saved row counts and SHA-256 values for every CSV in A with the same paths in B. It separately checks all seven UniProt outputs against the replay recorded in `hsa-02/candidate.json`. Three files belong to both comparisons. Only the four new paths should account for the original shortfall. The command also compares the recorded adapter counts and verifies the evidence bundle and replay files. It uses the full exports' saved validation results, so changes on disk after validation require revalidation.
+
+See `summary.json` and `files.json` in the new `$WORK/reports/reconcile-B-*` folder. If multiple B reports match, specify `--report` with the directory from the intended validation. A `different_sha256` result can mean row order alone changed. Add `--normalize` to recheck and sort only those differing CSVs with equal row counts. This ignores row and column order while retaining all fields and duplicate counts. Large files may take time and temporary disk space.
+
+Exit code 0 means B agrees with the expected correction, 1 indicates differences to review, and 2 indicates an incomplete check. The command never starts a build. A and B used different configurations, so this check alone cannot establish full reproducibility.
